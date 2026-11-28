@@ -141,7 +141,7 @@ export class TelegramBot {
       const userId = ctx.from?.id;
       if (!userId || !(await database.checkAlbumAccess(userId)).hasAccess) {
         if (ctx.callbackQuery) await ctx.answerCbQuery('请先联系管理员开通网页相册').catch(() => {});
-        else await ctx.reply('🔒 网页相册需要管理员授权后才能使用。');
+        if (userId) await ctx.reply('🔒 网页相册需要管理员授权后才能使用。', await this.getCoreFunctionKeyboard(userId));
         return;
       }
       await handler(ctx);
@@ -335,7 +335,7 @@ export class TelegramBot {
     this.bot.hears(BUTTONS.APPROVAL, this.withAuthorization(this.handleApproval.bind(this)));
     this.bot.hears(BUTTONS.CHAT_WITH_ADMIN, this.withAuthorization(this.handleChatWithAdmin.bind(this)));
     this.bot.hears(BUTTONS.HELP, this.withAuthorization(this.handleHelp.bind(this)));
-        this.bot.hears('🖼️ 网页相册', this.withAuthorization(this.handleAlbumStart.bind(this)));
+        this.bot.hears('🖼️ 网页相册', this.withAuthorization(this.withAlbumAccess(this.handleAlbumStart.bind(this))));
     // 内联按钮处理
     this.bot.action('back_to_main', this.withAuthorization(this.handleBackToMain.bind(this)));
     this.bot.action('source_channels', this.withAuthorization(this.handleSourceChannels.bind(this)));
