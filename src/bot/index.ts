@@ -3307,255 +3307,88 @@ export class TelegramBot {
         await this.handleBroadcastUsers(ctx, 1);
     }
     
-    // 查看日志功能
+    // 查看管理员和普通用户最近7天的完整日志
     async handleViewLogs(ctx: Context) {
-        const userId = ctx.from?.id;
-        if (!userId || userId !== config.superAdminId) {
-            await ctx.answerCbQuery('❌ 只有管理员可以查看日志');
-            return;
+      const userId = ctx.from?.id;
+      if (!userId || userId !== config.superAdminId) {
+        await ctx.answerCbQuery('❌ 只有管理员可以查看日志');
+        return;
+      }
+
+      await ctx.answerCbQuery();
+      await ctx.editMessageText('📋 正在收集最近7天的日志...');
+
+      const fs = require('fs');
+      const path = require('path');
+      const readline = require('readline');
+      const now = new Date();
+      const sevenDaysAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+      const logPath = path.join(process.cwd(), 'data', 'bot.log');
+      const tempLogPath = path.join(process.cwd(), 'data', 'temp_logs.txt');
+
+      try {
+        if (!fs.existsSync(logPath)) {
+          throw new Error(`日志文件不存在：${logPath}`);
         }
 
-        await ctx.answerCbQuery();
-        await ctx.editMessageText('📋 正在收集最近7天的日志...');
-
+        const lines: string[] = [];
+        let withinRange = false;
+        let entryCount = 0;
+        const input = fs.createReadStream(logPath, { encoding: 'utf8' });
+        const reader = readline.createInterface({ input, crlfDelay: Infinity });
         try {
-            const fs = require('fs');
-            const path = require('path');
-            const { execSync } = require('child_process');
-
-            // 获取当前时间和7天前的时间
-            const now = new Date();
-            const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-            
-            let logContent = '';
-            let logFiles: string[] = [];
-
-            // 方法1：尝试读取PM2日志
-            try {
-                const pm2LogsPath = path.join(require('os').homedir(), '.pm2', 'logs');
-                if (fs.existsSync(pm2LogsPath)) {
-                    const files = fs.readdirSync(pm2LogsPath);
-                    
-                    // 查找telegram相关的日志文件
-                    const relevantLogs = files.filter((f: string) => 
-                        f.includes('telegram') || f.includes('bot') || f.includes('out') || f.includes('error')
-                    );
-                    
-                    for (const file of relevantLogs) {
-                        const filePath = path.join(pm2LogsPath, file);
-                        const stats = fs.statSync(filePath);
-                        
-                        // 只读取最近7天的文件
-                        if (stats.mtime >= sevenDaysAgo) {
-                            logFiles.push(filePath);
-                        }
-                    }
-                }
-            } catch (e) {
-                console.log('PM2日志读取失败:', e);
+          for await (const line of reader) {
+            const match = /^\[(\d{4})\/(\d{1,2})\/(\d{1,2}) (\d{1,2}):(\d{1,2}):(\d{1,2})\]/.exec(line);
+            if (match) {
+              const timestamp = new Date(
+                Number(match[1]), Number(match[2]) - 1, Number(match[3]),
+                Number(match[4]), Number(match[5]), Number(match[6])
+              ).getTime();
+              withinRange = timestamp >= sevenDaysAgo && timestamp <= now.getTime();
+              if (withinRange) entryCount++;
             }
-
-            // 方法2：尝试读取Docker日志（如果在Docker中运行）
-            // 注意：在容器内无法直接执行 docker logs，需要从宿主机读取
-            // 尝试多个可能的容器名称
-            const containerNames = ['pindaobot', 'telegram-bot', 'deploy-telegram-bot'];
-            let dockerLogFound = false;
-            for (const containerName of containerNames) {
-                try {
-                    // 检查是否有 docker 命令可用
-                    execSync('which docker', { encoding: 'utf8', stdio: 'ignore' });
-                    
-                    const dockerLogs = execSync(`docker logs ${containerName} --tail 1000 2>&1`, {
-                        encoding: 'utf8',
-                        timeout: 10000,
-                        maxBuffer: 10 * 1024 * 1024 // 10MB buffer
-                    });
-                    if (dockerLogs && dockerLogs.trim().length > 0) {
-                        logContent += `=== Docker日志 (${containerName}) ===\n${dockerLogs}\n\n`;
-                        dockerLogFound = true;
-                        break; // 找到日志后退出循环
-                    }
-                } catch (e: any) {
-                    // 继续尝试下一个容器名称
-                    continue;
-                }
-            }
-            
-            // 方法2.5：如果无法通过docker命令读取，尝试读取Docker日志文件（如果挂载了）
-            if (!dockerLogFound) {
-                try {
-                    // Docker日志通常在这个路径，但容器内可能无法访问
-                    const dockerLogPath = '/var/lib/docker/containers';
-                    if (fs.existsSync(dockerLogPath)) {
-                        const containers = fs.readdirSync(dockerLogPath);
-                        for (const containerId of containers) {
-                            const logFile = path.join(dockerLogPath, containerId, `${containerId}-json.log`);
-                            if (fs.existsSync(logFile)) {
-                                const stats = fs.statSync(logFile);
-                                if (stats.mtime >= sevenDaysAgo) {
-                                    try {
-                                        const content = fs.readFileSync(logFile, 'utf8');
-                                        // Docker JSON日志格式，需要解析
-                                        const lines = content.split('\n').filter((l: string) => l.trim()).slice(-500);
-                                        const parsedLines = lines.map((line: string) => {
-                                            try {
-                                                const log: any = JSON.parse(line);
-                                                return `[${log.time || ''}] ${log.log || line}`;
-                                            } catch {
-                                                return line;
-                                            }
-                                        }).join('\n');
-                                        logContent += `=== Docker容器日志 ===\n${parsedLines}\n\n`;
-                                        dockerLogFound = true;
-                                        break;
-                                    } catch (e) {
-                                        // 继续尝试
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (e) {
-                    // 忽略错误
-                }
-            }
-
-            // 方法3：如果找到了PM2日志文件，读取它们
-            if (logFiles.length > 0) {
-                logContent += '=== PM2日志文件 ===\n\n';
-                
-                for (const logFile of logFiles.slice(0, 5)) { // 最多读取5个文件
-                    try {
-                        const content = fs.readFileSync(logFile, 'utf8');
-                        // 只读取最后1000行
-                        const lines = content.split('\n').slice(-1000).join('\n');
-                        logContent += `--- ${path.basename(logFile)} ---\n${lines}\n\n`;
-                    } catch (e) {
-                        console.error(`读取日志文件失败: ${logFile}`, e);
-                    }
-                }
-            }
-
-            // 方法3：尝试读取应用日志文件（如果存在）
-            if (!logContent || logContent.trim().length === 0) {
-                try {
-                    // 检查多个可能的日志文件位置
-                    const possibleLogPaths = [
-                        path.join(process.cwd(), 'data', 'bot.log'),
-                        path.join(process.cwd(), 'logs', 'bot.log'),
-                        path.join(process.cwd(), 'bot.log'),
-                        '/app/data/bot.log',
-                        '/app/logs/bot.log'
-                    ];
-                    
-                    for (const logPath of possibleLogPaths) {
-                        if (fs.existsSync(logPath)) {
-                            const stats = fs.statSync(logPath);
-                            if (stats.mtime >= sevenDaysAgo) {
-                                const content = fs.readFileSync(logPath, 'utf8');
-                                const lines = content.split('\n').slice(-1000).join('\n');
-                                if (lines.trim().length > 0) {
-                                    logContent += `=== 应用日志文件 (${logPath}) ===\n${lines}\n\n`;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                } catch (e) {
-                    // 忽略错误
-                }
-            }
-            
-            // 方法4：如果还是没有日志，提供当前运行信息
-            if (!logContent || logContent.trim().length === 0) {
-                logContent = '📊 机器人当前状态报告\n\n';
-                logContent += `📅 当前时间: ${now.toLocaleString('zh-CN')}\n`;
-                logContent += `🕐 启动时间: ${new Date(Date.now() - process.uptime() * 1000).toLocaleString('zh-CN')}\n`;
-                logContent += `⏱️ 运行时长: ${Math.floor(process.uptime() / 60)} 分钟\n`;
-                logContent += `📈 内存占用: ${Math.floor(process.memoryUsage().heapUsed / 1024 / 1024)} MB\n`;
-                logContent += `📁 工作目录: ${process.cwd()}\n`;
-                logContent += `🤖 机器人 ID: ${this.bot.botInfo?.id || '未知'}\n`;
-                logContent += `👤 容器名称: ${process.env.HOSTNAME || '未知'}\n\n`;
-                
-                logContent += '💡 提示：在容器内部无法直接访问外部日志。\n';
-                logContent += '请在服务器终端执行以下命令查看实时完整日志：\n\n';
-                logContent += 'docker logs pindaobot --tail 500\n';
-            }
-            
-            // 如果没有找到任何日志
-            if (!logContent || logContent.trim().length === 0) {
-                logContent = '📋 未找到日志文件\n\n';
-                logContent += '💡 提示：\n';
-                logContent += '• 如果使用PM2运行，日志在 ~/.pm2/logs/\n';
-                logContent += '• 如果使用Docker运行，请在宿主机执行: docker logs pindaobot\n';
-                logContent += '• 可以查看控制台输出获取实时日志\n\n';
-                logContent += '当前运行信息：\n';
-                logContent += `• Node版本: ${process.version}\n`;
-                logContent += `• 运行时间: ${Math.floor(process.uptime() / 60)} 分钟\n`;
-                logContent += `• 内存使用: ${Math.floor(process.memoryUsage().heapUsed / 1024 / 1024)} MB\n`;
-                logContent += `• 工作目录: ${process.cwd()}\n`;
-                logContent += `• 容器名称: ${process.env.HOSTNAME || '未知'}\n`;
-            }
-
-            // 创建临时日志文件
-            const tempLogPath = path.join(process.cwd(), 'data', 'temp_logs.txt');
-            
-            // 确保data目录存在
-            const dataDir = path.join(process.cwd(), 'data');
-            if (!fs.existsSync(dataDir)) {
-                fs.mkdirSync(dataDir, { recursive: true });
-            }
-            
-            // 写入日志内容
-            fs.writeFileSync(tempLogPath, logContent, 'utf8');
-
-            // 发送日志文件
-            await this.bot.telegram.sendDocument(
-                userId,
-                { source: tempLogPath, filename: `bot_logs_${now.toISOString().split('T')[0]}.txt` },
-                { 
-                    caption: `📋 机器人日志 (最近7天)\n\n` +
-                             `📅 生成时间: ${now.toLocaleString('zh-CN')}\n` +
-                             `📊 日志文件数: ${logFiles.length}\n` +
-                             `📝 总大小: ${Math.floor(logContent.length / 1024)} KB`
-                }
-            );
-
-            // 删除临时文件
-            try {
-                fs.unlinkSync(tempLogPath);
-            } catch (e) {
-                console.log('删除临时日志文件失败:', e);
-            }
-
-            await ctx.reply(
-                '✅ 日志已发送\n\n💡 可以继续使用群发功能',
-                Markup.inlineKeyboard([
-                    [Markup.button.callback('📢 继续群发', 'broadcast_menu')],
-                    [Markup.button.callback(BUTTONS.BACK_TO_MAIN, 'back_to_main')]
-                ])
-            );
-
-        } catch (error: any) {
-            console.error('查看日志错误:', error);
-            // 尝试编辑消息，如果失败则发送新消息
-            try {
-    await ctx.editMessageText(
-                    `❌ 获取日志失败\n\n错误信息: ${error?.message || '未知错误'}\n\n💡 请检查日志文件权限和路径`,
-      Markup.inlineKeyboard([
-                        [Markup.button.callback(BUTTONS.BACK_TO_MAIN, 'back_to_main')]
-                    ])
-                );
-            } catch (e) {
-                await ctx.reply(
-                    `❌ 获取日志失败\n\n错误信息: ${error?.message || '未知错误'}\n\n💡 请检查日志文件权限和路径`,
-                    Markup.inlineKeyboard([
-                        [Markup.button.callback(BUTTONS.BACK_TO_MAIN, 'back_to_main')]
-      ])
-    );
-  }
+            if (withinRange) lines.push(line);
+          }
+        } finally {
+          reader.close();
+          input.destroy();
         }
-  }
+
+        const logContent = lines.length > 0
+          ? lines.join('\n') + '\n'
+          : '最近7天没有日志记录。\n';
+        fs.writeFileSync(tempLogPath, logContent, 'utf8');
+
+        await this.bot.telegram.sendDocument(
+          userId,
+          { source: tempLogPath, filename: `bot_logs_${now.toISOString().split('T')[0]}.txt` },
+          {
+            caption: `📋 机器人日志（最近7天，含管理员和普通用户）\n\n` +
+                     `📅 生成时间: ${now.toLocaleString('zh-CN')}\n` +
+                     `📝 日志条目: ${entryCount}\n` +
+                     `📊 文件大小: ${Math.ceil(Buffer.byteLength(logContent, 'utf8') / 1024)} KB`
+          }
+        );
+
+        await ctx.reply(
+          '✅ 日志已发送\n\n💡 可以继续使用群发功能',
+          Markup.inlineKeyboard([
+            [Markup.button.callback('📢 继续群发', 'broadcast_menu')],
+            [Markup.button.callback(BUTTONS.BACK_TO_MAIN, 'back_to_main')]
+          ])
+        );
+      } catch (error: any) {
+        console.error('查看日志错误:', error);
+        await ctx.reply(
+          `❌ 获取日志失败\n\n错误信息: ${error?.message || '未知错误'}`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback(BUTTONS.BACK_TO_MAIN, 'back_to_main')]
+          ])
+        );
+      } finally {
+        try { fs.unlinkSync(tempLogPath); } catch {}
+      }
+    }
 
   // 用户列表分页处理
     async handleUsersPage(ctx: Context) {
