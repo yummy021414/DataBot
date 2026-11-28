@@ -136,6 +136,17 @@ export class TelegramBot {
         await handler.call(this, ctx);
     };
   }
+  private withAlbumAccess(handler: (ctx: Context) => Promise<void>) {
+    return async (ctx: Context) => {
+      const userId = ctx.from?.id;
+      if (!userId || !(await database.checkAlbumAccess(userId)).hasAccess) {
+        if (ctx.callbackQuery) await ctx.answerCbQuery('请先联系管理员开通网页相册').catch(() => {});
+        else await ctx.reply('🔒 网页相册需要管理员授权后才能使用。');
+        return;
+      }
+      await handler(ctx);
+    };
+  }
   constructor(bot: Telegraf, forwardingService: ForwardingService) {
         this.userSessions = new Map<number, UserSession>();
         this.adminMessageToUserMap = new Map<number, number>(); // 消息ID -> 用户ID 映射
@@ -177,6 +188,20 @@ export class TelegramBot {
       }
       if (action === 'cancel' || ['❌ 取消', '取消', '/cancel'].includes(text)) {
         await this.handleCancel(ctx); return;
+      }
+      return next();
+    });
+    this.bot.use(async (ctx, next) => {
+      const userId = ctx.from?.id;
+      if (userId && ctx.message && !this.isAdmin(userId)) {
+        const session = this.userSessions.get(userId) || await database.getUserSession(userId);
+        if (session?.mode === BotMode.AlbumMaker && !(await database.checkAlbumAccess(userId)).hasAccess) {
+          AlbumHandler.clearAlbumSessionState(userId);
+          this.userSessions.delete(userId);
+          await database.clearUserSession(userId);
+          await ctx.reply('🔒 您的网页相册授权已取消。', await this.getCoreFunctionKeyboard(userId));
+          return;
+        }
       }
       return next();
     });
@@ -455,13 +480,13 @@ export class TelegramBot {
 
         // 相册制作回调
     this.bot.action('cancel_album_maker', this.handleCancelAlbumMaker.bind(this));
-    this.bot.action('finish_album', this.handleFinishAlbum.bind(this));
-    this.bot.action('my_albums', this.handleMyAlbums.bind(this));
+    this.bot.action('finish_album', this.withAlbumAccess(this.handleFinishAlbum.bind(this)));
+    this.bot.action('my_albums', this.withAlbumAccess(this.handleMyAlbums.bind(this)));
     this.bot.action('all_user_albums', this.handleAllUserAlbums.bind(this));
-    this.bot.action('start_album_maker', this.handleAlbumStart.bind(this));
+    this.bot.action('start_album_maker', this.withAlbumAccess(this.handleAlbumStart.bind(this)));
     this.bot.action('admin_album_auth', this.withStrictAuthorization(this.handleAdminAlbumAuth.bind(this)));
     this.bot.action(/^auth_album_(\d+)_(\w+)$/, this.withStrictAuthorization(this.handleGrantAlbumAuth.bind(this)));
-        this.bot.action(/^delete_album_(.+)$/, this.handleDeleteAlbum.bind(this));
+        this.bot.action(/^delete_album_(.+)$/, this.withAlbumAccess(this.handleDeleteAlbum.bind(this)));
 
         // 按钮制作发送频道选择
         this.bot.action(/^bm_send_to_(-?\d+)$/, this.handleButtonMakerChannelSelect.bind(this));
@@ -561,6 +586,7 @@ export class TelegramBot {
         await database.trackUser(userId, ctx.from?.first_name, ctx.from?.last_name, ctx.from?.username);
     const isAdmin = this.isAdmin(userId);
     const isRootAdmin = this.isRootAdmin(userId);
+    const hasAlbumAccess = (await database.checkAlbumAccess(userId)).hasAccess;
     
         // 创建整洁的欢迎消息
         let welcomeMessage = `🎉 欢迎使用智能资料管理机器人\n\n`;
@@ -586,7 +612,7 @@ export class TelegramBot {
             welcomeMessage += `📋 可用功能：\n`;
             welcomeMessage += `• 🔍 搜索资料 - 快速查找资料\n`;
             welcomeMessage += `• 📄 查看资料 - 浏览和管理资料\n`;
-            welcomeMessage += `• 🖼️ 网页相册 - 制作网页相册链接\n`;
+            if (hasAlbumAccess) welcomeMessage += `• 🖼️ 网页相册 - 制作网页相册链接\n`;
             welcomeMessage += `• 💬 联系管理员 - 随时联系管理员\n\n`;
     }
     
@@ -634,7 +660,7 @@ export class TelegramBot {
       ]);
             // 第二行 - 其他功能
     inlineKeyboard.push([
-                Markup.button.callback('🖼️ 网页相册', 'start_album_maker'),
+                ...(hasAlbumAccess ? [Markup.button.callback('🖼️ 网页相册', 'start_album_maker')] : []),
                 Markup.button.callback('💬 联系管理员', 'start_contact'),
                 Markup.button.callback('ℹ️ 帮助', 'start_help')
             ]);
@@ -910,6 +936,7 @@ export class TelegramBot {
             return;
     const isAdmin = this.isAdmin(userId);
     const isRootAdmin = this.isRootAdmin(userId);
+    const hasAlbumAccess = (await database.checkAlbumAccess(userId)).hasAccess;
     let helpMessage = `📚 智能资料管理系统 - 完整使用指南\n\n`;
     // 根据用户类型显示不同的帮助内容
     if (isRootAdmin) {
@@ -934,7 +961,7 @@ export class TelegramBot {
       helpMessage += `👤 用户使用指南\n\n`;
       helpMessage += `🎯 可直接使用以下功能\n`;
       helpMessage += `• 🔍 搜索资料\n`;
-      helpMessage += `• 🖼️ 网页相册（单次最多20组，3天后自动清除）\n`;
+      if (hasAlbumAccess) helpMessage += `• 🖼️ 网页相册（单次最多20组，3天后自动清除）\n`;
       helpMessage += `• 📚 浏览资料\n`;
       helpMessage += `• 💬 联系管理员获取帮助\n\n`;
     }
@@ -971,7 +998,7 @@ export class TelegramBot {
       helpMessage += `📋 包含数据管理、用户管理、权限控制等\n\n`;
         }
         else {
-      helpMessage += `✅ 可使用搜索、查看资料、网页相册等功能\n\n`;
+      helpMessage += `✅ 可使用搜索、查看资料等功能${hasAlbumAccess ? '，以及网页相册' : ''}\n\n`;
     }
     helpMessage += `点击下方按钮获取详细使用指南：`;
     // 移除冗长的功能描述列表，让按钮标签更直观
@@ -1641,7 +1668,7 @@ export class TelegramBot {
                 } else if (session.step === 'waiting_media' || session.step === 'waiting_keyword') {
                     await AlbumHandler.handleKeyword(ctx, database, this.userSessions, text);
                 } else if ((session.step as string) === 'waiting_album_auth_id') {
-                    await AlbumHandler.handleAdminUserIdInput(ctx, text, this.userSessions);
+                    await this.handleAlbumAuthorizationInput(ctx, text);
                 }
                 return;
             }
@@ -2376,8 +2403,9 @@ export class TelegramBot {
         }
         else {
       // 👤 普通用户键盘
+      const hasAlbumAccess = (await database.checkAlbumAccess(userId)).hasAccess;
       return Markup.keyboard([
-                ['🖼️ 网页相册', BUTTONS.VIEW_DATA],
+                ...(hasAlbumAccess ? [['🖼️ 网页相册', BUTTONS.VIEW_DATA]] : [[BUTTONS.VIEW_DATA]]),
                 [BUTTONS.CHAT_WITH_ADMIN],
       ]).resize();
     }
@@ -4922,18 +4950,95 @@ export class TelegramBot {
   }
 
   private async handleAdminAlbumAuth(ctx: Context): Promise<void> {
-    await AlbumHandler.handleAdminAuthStart(ctx, database);
+    const userId = ctx.from?.id;
+    if (!userId || !this.isAdmin(userId)) return;
+    if (ctx.callbackQuery) await ctx.answerCbQuery().catch(() => {});
+
+    const session: UserSession = { userId, mode: BotMode.AlbumMaker, step: 'waiting_album_auth_id' };
+    this.userSessions.set(userId, session);
+    await database.saveUserSession(userId, session);
+
+    const authorizedUsers = await database.getAlbumAuthorizedUsers();
+    const names = authorizedUsers.slice(0, 20).map(user =>
+      `${user.id}${user.first_name ? ` ${user.first_name.replace(/[\r\n]/g, ' ')}` : ''}`
+    );
+    const text = '👤 网页相册授权管理\n\n发送用户的 Telegram 数字 ID，随后选择授权或取消授权。授权没有期限。\n\n' +
+      `当前已授权 ${authorizedUsers.length} 人` +
+      (names.length ? `：\n${names.join('\n')}${authorizedUsers.length > names.length ? '\n…' : ''}` : '。');
+    const keyboard = Markup.inlineKeyboard([[Markup.button.callback('🔙 返回网页相册', 'start_album_maker')]]);
+    if (ctx.callbackQuery) await ctx.editMessageText(text, keyboard);
+    else await ctx.reply(text, keyboard);
+  }
+
+  private async handleAlbumAuthorizationInput(ctx: Context, text: string): Promise<void> {
+    const adminId = ctx.from?.id;
+    if (!adminId || !this.isAdmin(adminId)) return;
+    if (!/^\d+$/.test(text.trim())) {
+      await ctx.reply('请输入用户的 Telegram 数字 ID。');
+      return;
+    }
+    const targetUserId = Number(text.trim());
+    if (!Number.isSafeInteger(targetUserId) || targetUserId <= 0) {
+      await ctx.reply('用户 ID 无效，请重新输入。');
+      return;
+    }
+    if (this.isAdmin(targetUserId)) {
+      await ctx.reply('管理员默认可以使用网页相册，无需授权。');
+      return;
+    }
+
+    const user = await database.getUserInfo(targetUserId);
+    const access = await database.checkAlbumAccess(targetUserId);
+    const name = user?.first_name ? `（${String(user.first_name).replace(/[\r\n]/g, ' ')}）` : '';
+    await ctx.reply(
+      `用户 ${targetUserId}${name}\n当前状态：${access.hasAccess ? '已授权' : '未授权'}\n\n请选择操作：`,
+      Markup.inlineKeyboard([
+        [Markup.button.callback('✅ 授权使用', `auth_album_${targetUserId}_grant`)],
+        [Markup.button.callback('🚫 取消授权', `auth_album_${targetUserId}_revoke`)],
+        [Markup.button.callback('🔙 返回授权管理', 'admin_album_auth')]
+      ])
+    );
   }
 
   private async handleGrantAlbumAuth(ctx: Context): Promise<void> {
     const callbackData = ctx.callbackQuery && 'data' in ctx.callbackQuery ? ctx.callbackQuery.data : undefined;
     if (!callbackData) return;
-    
-    const parts = callbackData.split('_');
-    const targetUserId = parseInt(parts[2]);
-    const duration = parts[3]; // '90', '180', or 'lifetime'
-    
-    await AlbumHandler.handleGrantAuth(ctx, database, targetUserId, duration);
+
+    const match = /^auth_album_(\d+)_(grant|revoke)$/.exec(callbackData);
+    if (!match) {
+      await ctx.answerCbQuery('旧授权按钮已失效，请重新打开授权管理').catch(() => {});
+      return;
+    }
+    const targetUserId = Number(match[1]);
+    const authorized = match[2] === 'grant';
+    if (!Number.isSafeInteger(targetUserId) || targetUserId <= 0 || this.isAdmin(targetUserId)) {
+      await ctx.answerCbQuery('用户 ID 无效或该用户是管理员').catch(() => {});
+      return;
+    }
+
+    await database.setAlbumAuthorization(targetUserId, authorized);
+    if (!authorized) {
+      AlbumHandler.clearAlbumSessionState(targetUserId);
+      this.userSessions.delete(targetUserId);
+      await database.clearUserSession(targetUserId);
+    }
+    await ctx.answerCbQuery(authorized ? '已授权' : '已取消授权').catch(() => {});
+
+    let notified = true;
+    try {
+      await this.bot.telegram.sendMessage(
+        targetUserId,
+        authorized ? '✅ 管理员已开通您的网页相册功能，可使用下方按钮。' : '🔒 管理员已取消您的网页相册授权。',
+        await this.getCoreFunctionKeyboard(targetUserId)
+      );
+    } catch {
+      notified = false;
+    }
+    await ctx.editMessageText(
+      `${authorized ? '✅ 已授权' : '🚫 已取消授权'}用户 ${targetUserId} 使用网页相册（无期限）。` +
+      (notified ? '\n用户键盘已更新。' : '\n无法通知用户；用户下次打开主菜单时会看到更新后的键盘。'),
+      Markup.inlineKeyboard([[Markup.button.callback('🔙 返回授权管理', 'admin_album_auth')]])
+    );
   }
 
   // ========== 🏷️ 标签筛选处理器 ==========

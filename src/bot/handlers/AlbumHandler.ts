@@ -364,7 +364,14 @@ export class AlbumHandler {
     const userId = ctx.from?.id;
     if (!userId) return;
 
-    const isAdmin = userId === config.superAdminId;
+    const access = await db.checkAlbumAccess(userId);
+    if (!access.hasAccess) {
+      if (ctx.callbackQuery) await ctx.answerCbQuery('请先联系管理员开通网页相册').catch(() => {});
+      else await ctx.reply('🔒 网页相册需要管理员授权后才能使用。');
+      return;
+    }
+
+    const isAdmin = isAdminUser(userId);
 
     const session: UserSession = {
       userId,
@@ -384,7 +391,10 @@ export class AlbumHandler {
     ];
 
     if (isAdmin) {
-      buttons.unshift([Markup.button.callback('👥 查看所有用户相册', 'all_user_albums')]);
+      buttons.unshift([Markup.button.callback('👤 授权用户使用相册', 'admin_album_auth')]);
+      if (isSuperAdmin(userId)) {
+        buttons.unshift([Markup.button.callback('👥 查看所有用户相册', 'all_user_albums')]);
+      }
     }
 
     const keyboard = Markup.inlineKeyboard(buttons);
@@ -401,33 +411,6 @@ export class AlbumHandler {
     } else {
       await ctx.reply(welcomeMsg, { parse_mode: 'HTML', ...keyboard });
     }
-  }
-
-  // 保留管理员授权入口（已不再拦截使用），避免旧回调报错
-  static async handleAdminAuthStart(ctx: Context, _db: any): Promise<void> {
-    if (ctx.from?.id !== config.superAdminId) return;
-    const msg = 'ℹ️ 会员制度已取消，网页相册对所有用户开放，无需再授权。';
-    if (ctx.callbackQuery) {
-      await ctx.answerCbQuery().catch(() => {});
-      await ctx.editMessageText(msg, {
-        ...Markup.inlineKeyboard([[Markup.button.callback('🔙 返回', 'start_album_maker')]])
-      });
-    } else {
-      await ctx.reply(msg);
-    }
-  }
-
-  static async handleAdminUserIdInput(ctx: Context, _userIdStr: string, _userSessions: Map<number, UserSession>): Promise<void> {
-    if (ctx.from?.id !== config.superAdminId) return;
-    await ctx.reply('ℹ️ 会员制度已取消，无需再授权。');
-  }
-
-  static async handleGrantAuth(ctx: Context, _db: any, _userId: number, _days: string): Promise<void> {
-    if (ctx.from?.id !== config.superAdminId) return;
-    if (ctx.callbackQuery) await ctx.answerCbQuery('已取消会员制度').catch(() => {});
-    await ctx.editMessageText('ℹ️ 会员制度已取消，网页相册对所有用户开放。', {
-      ...Markup.inlineKeyboard([[Markup.button.callback('🔙 返回', 'start_album_maker')]])
-    });
   }
 
   static async handleNameInput(

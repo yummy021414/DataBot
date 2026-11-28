@@ -1,5 +1,5 @@
 import { MediaItem, UserPermission, PermissionType } from '../types';
-import { config } from '../config';
+import { config, isAdminUser } from '../config';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -9,8 +9,7 @@ interface UserInfo {
   last_name?: string;
   username?: string;
   last_active: string;
-  album_trial_start?: string; // 🚀 新增：首次开启相册的时间
-  album_auth_expires?: string; // 🚀 新增：相册授权到期时间
+  album_authorized?: boolean;
 }
 
 interface ChatMessageRecord {
@@ -768,9 +767,27 @@ export class JsonDatabase {
     this.saveData();
   }
 
-  // 相册访问权限（会员制度已取消，全部开放）
-  async checkAlbumAccess(_userId: number): Promise<{ hasAccess: boolean; status: string; remainingDays?: number }> {
-    return { hasAccess: true, status: 'open' };
+  // 相册授权无期限；旧的试用和到期字段不再决定访问权限。
+  async checkAlbumAccess(userId: number): Promise<{ hasAccess: boolean; status: string }> {
+    if (isAdminUser(userId)) return { hasAccess: true, status: 'admin' };
+    const user = this.data.users.find(u => u.id === userId);
+    return user?.album_authorized === true
+      ? { hasAccess: true, status: 'authorized' }
+      : { hasAccess: false, status: 'unauthorized' };
+  }
+
+  async setAlbumAuthorization(userId: number, authorized: boolean): Promise<void> {
+    let user = this.data.users.find(u => u.id === userId);
+    if (!user) {
+      user = { id: userId, last_active: new Date().toISOString() };
+      this.data.users.push(user);
+    }
+    user.album_authorized = authorized;
+    await this.saveImmediately();
+  }
+
+  async getAlbumAuthorizedUsers(): Promise<UserInfo[]> {
+    return this.data.users.filter(u => u.album_authorized === true);
   }
 
   async removeUserPermission(userId: number): Promise<void> {
@@ -1011,32 +1028,6 @@ export class JsonDatabase {
   // 🚀 新增：获取用户信息
   async getUserInfo(userId: number): Promise<UserInfo | null> {
     return this.data.users.find(u => u.id === userId) || null;
-  }
-
-  // 🚀 新增：正式开始相册试用计时（在创建第一个相册成功时调用）
-  async startAlbumTrial(userId: number): Promise<void> {
-    const user = this.data.users.find(u => u.id === userId);
-    if (user && !user.album_trial_start) {
-      user.album_trial_start = new Date().toISOString();
-      console.log(`[数据库] 👤 用户 ${userId} 成功创建首个相册，开始 15 天试用倒计时`);
-      this.saveData();
-    }
-  }
-
-  // 🚀 新增：给用户授权相册功能
-  async grantAlbumAuth(userId: number, months: number): Promise<void> {
-    const user = this.data.users.find(u => u.id === userId);
-    if (user) {
-      const now = new Date();
-      let expires = new Date(user.album_auth_expires || now.toISOString());
-      
-      // 如果当前已经过期或从未授权，从现在开始算
-      if (expires < now) expires = now;
-      
-      expires.setMonth(expires.getMonth() + months);
-      user.album_auth_expires = expires.toISOString();
-      this.saveData();
-    }
   }
 
   // 🚀 新增：彻底移除某个用户（如拉黑机器人的用户）

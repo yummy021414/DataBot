@@ -277,12 +277,12 @@ export class Database {
     return this.jsonDb.getUserInfo(userId);
   }
 
-  async startAlbumTrial(userId: number): Promise<void> {
-    return this.jsonDb.startAlbumTrial(userId);
+  async setAlbumAuthorization(userId: number, authorized: boolean): Promise<void> {
+    return this.jsonDb.setAlbumAuthorization(userId, authorized);
   }
 
-  async grantAlbumAuth(userId: number, months: number): Promise<void> {
-    return this.jsonDb.grantAlbumAuth(userId, months);
+  async getAlbumAuthorizedUsers(): Promise<Array<{ id: number; first_name?: string; username?: string }>> {
+    return this.jsonDb.getAlbumAuthorizedUsers();
   }
 
   async saveImmediately(): Promise<void> {
